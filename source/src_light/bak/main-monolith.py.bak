@@ -1,0 +1,1058 @@
+#!/usr/bin/env python
+
+#
+# Imports
+#
+
+# Core OpenGL and utility libraries
+from OpenGL.GL import *
+from OpenGL.GLUT import *
+from OpenGL.GLU import *
+import numpy as np
+import math, time, random, csv, datetime
+
+# Custom modules
+import ImportObject
+import PIL.Image as Image
+import jeep, cone
+
+#
+# Global Variables / Enums
+# (Consider moving these into a config module or JSON file later)
+#
+
+# ──────────────── Window Management ────────────────
+windowWidth = 600
+windowHeight = 600
+mainWin = 0  # Main game window handle
+
+# Help overlay window
+helpWindow = False
+helpWin = 0
+
+# Lighting control window
+lightingWindow = False
+lightingWin = 0
+lightingMode = 0  # 0 = Ambient, 1 = Point, 2 = Directional, 3 = Spotlight
+
+# Resolution settings window
+resolutionWindow = False
+resolutionWin = 0
+resolutionPresets = {
+    "16:9": (1067, 620),
+    "4:3": (800, 600),
+    "1:1": (600, 600)
+}
+
+# ──────────────── Display & Render Settings ────────────────
+displayModes = ["Windowed", "Windowed Fullscreen", "Fullscreen"]
+currentResolution = "16:9"
+currentDisplayMode = "Windowed"
+suppressReshape = False  # Used to suppress reshape callback during programmatic resizes
+
+centered = True  # If True, camera follows jeep; otherwise, camera fixed at initial point
+
+# ──────────────── Game State ────────────────
+beginTime = 0
+countTime = 0
+score = 0
+finalScore = 0
+canStart = False
+#overReason = "" # Gameover display message (legacy template code, can be removed)
+tickTime = 0  # Time delta between frames
+
+# ──────────────── Object Management ────────────────
+objectArray = []
+
+# TODO: Identify the player-controlled jeep and refactor others as AI or remove
+jeep1Obj = jeep.jeep('p')  # 'p' = player?
+jeep2Obj = jeep.jeep('g')  # 'g' = green?
+jeep3Obj = jeep.jeep('r')  # 'r' = red?
+
+allJeeps = [jeep1Obj, jeep2Obj, jeep3Obj]
+jeepNum = 0  # Index of active jeep
+jeepObj = allJeeps[jeepNum]
+
+# TODO: Move spotlight logic into jeep.py for encapsulation
+spotlightPosL = [0.5, 1.75, 2.5, 1.0]  # Left spotlight relative to jeep
+spotlightPosR = [-0.5, 1.75, 2.5, 1.0]  # Right spotlight
+spotlightDir = [0.0, -0.1, 1.0]  # Slight downward-forward direction
+
+# ──────────────── Camera Settings ────────────────
+eyeX, eyeY, eyeZ = 0.0, 2.0, 10.0  # Default camera position
+
+midDown = False  # Mouse middle button state
+topView = False  # Toggle for top-down view
+behindView = False  # Toggle for third-person chase view
+
+nowX, nowY = 0.0, 0.0  # Mouse drag deltas
+
+angle = 0.0  # Azimuth angle for orbit camera
+radius = 10.0  # Distance from target
+phi = 0.0  # Elevation angle
+
+# ──────────────── Scene Dimensions ────────────────
+land = 20  # Half-width of the base terrain
+gameEnlarge = 10  # Multiplier for extending the scene depth
+
+# ──────────────── Game Items ────────────────
+coneAmount = 15
+starAmount = 5  # Each star deducts 10 points
+diamondAmount = 1  # Diamond halves the score
+
+# diamondObj = diamond.diamond(random.randint(-land, land), random.randint(10.0, land * gameEnlarge))
+usedDiamond = False
+
+allcones = []
+allstars = []
+obstacleCoord = []  # Positions of cones
+rewardCoord = []  # Positions of stars/diamonds
+ckSense = 5.0  # Collision detection radius
+
+# ──────────────── Lighting & Material ────────────────
+applyLighting = True
+
+fov = 30.0  # Field of view for perspective projection
+attenuation = 1.0  # Light attenuation factor
+
+# Light 0: general ambient/point light
+light0_Position = [0.0, 1.0, 1.0, 1.0]
+light0_Intensity = [0.75, 0.75, 0.75, 0.25]
+
+# Light 1: optional secondary light (e.g., directional or spotlight)
+light1_Position = [0.0, 0.0, 0.0, 0.0]
+light1_Intensity = [0.25, 0.25, 0.25, 0.25]
+
+# Material properties
+matAmbient = [1.0, 1.0, 1.0, 1.0]
+matDiffuse = [0.5, 0.5, 0.5, 1.0]
+matSpecular = [0.5, 0.5, 0.5, 1.0]
+matShininess = 100.0
+
+lightingMode = 0
+"""
+Lighting Modes:
+0 = Ambient only
+1 = Point light (diffuse + specular)
+2 = Directional light
+3 = Spotlight
+"""
+
+# ──────────────── Input State ────────────────
+keyState = {
+    b"w": False,
+    b"s": False,
+    b"a": False,
+    b"d": False
+}
+
+# Scene Settings
+class Scene:
+    axisColor = (0.5, 0.5, 0.5, 0.5)
+    axisLength = 50   # Extends to positive and negative on all axes
+    landColor = (.47, .53, .6, 0.5) # Light Slate Grey
+    landLength = land  # Extends to positive and negative on x and y axis
+    landW = 1.0
+    landH = 0.0
+    cont = gameEnlarge
+    
+    def draw(self):
+        self.drawAxis()
+        self.drawLand()
+
+    def drawAxis(self):
+        glColor4f(self.axisColor[0], self.axisColor[1], self.axisColor[2], self.axisColor[3])
+        glBegin(GL_LINES)
+        glVertex(-self.axisLength, 0, 0)
+        glVertex(self.axisLength, 0, 0)
+        glVertex(0, -self.axisLength, 0)
+        glVertex(0, self.axisLength, 0)
+        glVertex(0, 0, -self.axisLength)
+        glVertex(0, 0, self.axisLength)
+        glEnd()
+
+    def drawLand(self):
+        glEnable(GL_TEXTURE_2D)
+        glTexEnvf(GL_TEXTURE_ENV, GL_TEXTURE_ENV_MODE, GL_DECAL)
+        glBindTexture(GL_TEXTURE_2D, roadTextureID)
+
+        glBegin(GL_POLYGON)
+
+        glTexCoord2f(self.landH, self.landH)
+        glVertex3f(self.landLength, 0, self.cont * self.landLength)
+
+        glTexCoord2f(self.landH, self.landW)
+        glVertex3f(self.landLength, 0, -self.landLength)
+
+        glTexCoord2f(self.landW, self.landW)
+        glVertex3f(-self.landLength, 0, -self.landLength)
+
+        glTexCoord2f(self.landW, self.landH)
+        glVertex3f(-self.landLength, 0, self.cont * self.landLength)
+        glEnd()
+
+        glDisable(GL_TEXTURE_2D)
+#
+
+# ──────────────── Scene Settings ────────────────
+class Scene:
+    axisColor = (0.5, 0.5, 0.5, 0.5)  # RGBA for axis lines
+    axisLength = 50  # Axis extends ±50 units in each direction
+    landColor = (0.47, 0.53, 0.6, 0.5)  # Light Slate Grey
+    landLength = land  # Half-width of the terrain
+    landTexU = 1.0
+    landTexV = 0.0
+    depthMultiplier = gameEnlarge  # How far the land extends in Z
+
+    def draw(self):
+        self.drawAxis()
+        self.drawLand()
+
+    def drawAxis(self):
+        glColor4f(*self.axisColor)
+        glBegin(GL_LINES)
+        glVertex(-self.axisLength, 0, 0)
+        glVertex(self.axisLength, 0, 0)
+        glVertex(0, -self.axisLength, 0)
+        glVertex(0, self.axisLength, 0)
+        glVertex(0, 0, -self.axisLength)
+        glVertex(0, 0, self.axisLength)
+        glEnd()
+
+    def drawLand(self):
+        glEnable(GL_TEXTURE_2D)
+        glTexEnvf(GL_TEXTURE_ENV, GL_TEXTURE_ENV_MODE, GL_DECAL)
+        glBindTexture(GL_TEXTURE_2D, roadTextureID)
+
+        glBegin(GL_POLYGON)
+        glTexCoord2f(self.landTexV, self.landTexV)
+        glVertex3f(self.landLength, 0, self.depthMultiplier * self.landLength)
+
+        glTexCoord2f(self.landTexV, self.landTexU)
+        glVertex3f(self.landLength, 0, -self.landLength)
+
+        glTexCoord2f(self.landTexU, self.landTexU)
+        glVertex3f(-self.landLength, 0, -self.landLength)
+
+        glTexCoord2f(self.landTexU, self.landTexV)
+        glVertex3f(-self.landLength, 0, self.depthMultiplier * self.landLength)
+        glEnd()
+
+        glDisable(GL_TEXTURE_2D)
+
+# ──────────────── Scene Initialization ────────────────
+def staticObjects():
+    global objectArray
+    objectArray.append(Scene())
+    print('Scene object appended.')
+
+# ──────────────── Main Display Function ────────────────
+def display():
+    global jeepObj, canStart, score, beginTime, countTime
+    glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT)
+
+    # ───── Lighting Setup ─────
+    if applyLighting:
+        glPushMatrix()
+        glLoadIdentity()
+        gluLookAt(0.0, 3.0, 5.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0)
+
+        glLightfv(GL_LIGHT0, GL_POSITION, light0_Position)
+
+        # Visualize light0 as a small sphere
+        glDisable(GL_LIGHTING)
+        glColor3f(*light0_Intensity[:3])
+        glTranslatef(*light0_Position[:3])
+        glutSolidSphere(0.025, 36, 24)
+        glTranslatef(*[-c for c in light0_Position[:3]])
+        glEnable(GL_LIGHTING)
+
+        # Material test spheres
+        glMaterialfv(GL_FRONT, GL_AMBIENT, matAmbient)
+        for x in range(1, 4):
+            for z in range(1, 4):
+                matDiffuse = [x * 0.3] * 3 + [1.0]
+                matSpecular = [z * 0.3] * 3 + [1.0]
+                matShininess = float(z * z) * 10.0
+
+                glMaterialfv(GL_FRONT, GL_DIFFUSE, matDiffuse)
+                glMaterialfv(GL_FRONT, GL_SPECULAR, matSpecular)
+                glMaterialfv(GL_FRONT, GL_SHININESS, matShininess)
+
+                glutSolidSphere(0.25, 72, 64)
+                glTranslatef(1.0, 0.0, 0.0)
+            glTranslatef(-3.0, 0.0, 1.0)
+        glPopMatrix()
+
+        # ───── Jeep Spotlights ─────
+        if lightingMode == 3:  # Spotlight mode
+            glEnable(GL_LIGHT1)
+            glEnable(GL_LIGHT2)
+
+            # Compute spotlight positions relative to jeep orientation
+            angleRad = math.radians(jeepObj.rotation)
+            cosA, sinA = math.cos(angleRad), math.sin(angleRad)
+
+            leftPos = [jeepObj.posX + 0.5 * cosA, jeepObj.posY + 1.75, jeepObj.posZ + 0.5 * sinA, 1.0]
+            rightPos = [jeepObj.posX - 0.5 * cosA, jeepObj.posY + 1.75, jeepObj.posZ - 0.5 * sinA, 1.0]
+            spotDir = [sinA, -0.1, cosA]
+            norm = math.sqrt(sum(d**2 for d in spotDir))
+            spotDir = [d / norm for d in spotDir]
+
+            for lightID, pos in zip([GL_LIGHT1, GL_LIGHT2], [leftPos, rightPos]):
+                glLightfv(lightID, GL_AMBIENT, [0.1, 0.1, 0.1, 1.0])
+                glLightfv(lightID, GL_DIFFUSE, [1.0, 1.0, 1.0, 1.0])
+                glLightfv(lightID, GL_SPECULAR, [1.0, 1.0, 1.0, 1.0])
+                glLightfv(lightID, GL_POSITION, pos)
+                glLightfv(lightID, GL_SPOT_DIRECTION, spotDir)
+                glLightf(lightID, GL_SPOT_CUTOFF, 30.0)
+                glLightf(lightID, GL_SPOT_EXPONENT, 10.0)
+        else:
+            glDisable(GL_LIGHT1)
+            glDisable(GL_LIGHT2)
+
+    # ───── Countdown & Score Display ─────
+    beginTime = 6 - score
+    countTime = score - 6
+    if score <= 5:
+        canStart = False
+        glColor3f(1.0, 0.0, 1.0)
+        text3d(f"Begins in: {beginTime:.0f}", jeepObj.posX, jeepObj.posY + 3.0, jeepObj.posZ)
+    elif score == 6:
+        canStart = True
+        glColor3f(1.0, 0.0, 1.0)
+        text3d("GO!", jeepObj.posX, jeepObj.posY + 3.0, jeepObj.posZ)
+    else:
+        canStart = True
+        glColor3f(0.0, 1.0, 1.0)
+        text3d(f"Scoring: {countTime:.0f}", jeepObj.posX, jeepObj.posY + 3.0, jeepObj.posZ)
+
+    # ───── Draw Scene Objects ─────
+    for obj in objectArray:
+        obj.draw()
+    for cone in allcones:
+        cone.draw()
+    # if not usedDiamond:
+    #     diamondObj.draw()
+
+    jeepObj.draw()
+    jeepObj.drawW1()
+    jeepObj.drawW2()
+    jeepObj.drawLight()
+    # personObj.draw()
+
+    glutSwapBuffers()
+
+# ──────────────── Idle Callback ────────────────
+def idle():
+    global tickTime, prevTime, score
+
+    curTime = glutGet(GLUT_ELAPSED_TIME)
+    tickTime = curTime - prevTime
+    prevTime = curTime
+    score = curTime / 1000
+
+    moveSpeed = 0.05 * tickTime / 16.0
+    rotSpeed = 0.2 * tickTime / 16.0
+
+    if keyState[b"w"]:
+        jeepObj.move(False, moveSpeed)
+        jeepObj.wheelDir = 'fwd'
+    elif keyState[b"s"]:
+        jeepObj.move(False, -moveSpeed)
+        jeepObj.wheelDir = 'back'
+    else:
+        jeepObj.wheelDir = 'stop'
+
+    if keyState[b"a"]:
+        jeepObj.move(True, -rotSpeed)
+    elif keyState[b"d"]:
+        jeepObj.move(True, rotSpeed)
+
+    jeepObj.rotateWheel(-0.1 * tickTime)
+
+    if centered:
+        setObjView()
+    else:
+        setView()
+
+    glutPostRedisplay()
+
+# ──────────────── Camera Controls ────────────────
+def setView():
+    """
+    Sets the camera view based on current mode:
+    - Top-down view
+    - Behind-the-jeep view
+    - Default static view
+    """
+    global eyeX, eyeY, eyeZ
+
+    glMatrixMode(GL_PROJECTION)
+    glLoadIdentity()
+    gluPerspective(90, 1, 0.1, 100)
+
+    if topView:
+        # Top-down view centered on the middle of the road
+        gluLookAt(
+            0, 10, land * gameEnlarge / 2,  # Eye position
+            0, jeepObj.posY, land * gameEnlarge / 2,  # Look-at target
+            0, 1, 0  # Up vector
+        )
+    elif behindView:
+        # Third-person chase view behind the jeep
+        gluLookAt(
+            jeepObj.posX, jeepObj.posY + 1.0, jeepObj.posZ - 2.0,  # Eye position
+            jeepObj.posX, jeepObj.posY, jeepObj.posZ,  # Look-at target
+            0, 1, 0  # Up vector
+        )
+    else:
+        # Default static camera
+        gluLookAt(
+            eyeX, eyeY, eyeZ,  # Eye position
+            0, 0, 0,  # Look-at target
+            0, 1, 0  # Up vector
+        )
+
+    glMatrixMode(GL_MODELVIEW)
+    glutPostRedisplay()
+
+def setObjView():
+    """
+    Sets the camera to follow the jeep from a dynamic third-person orbit.
+    The camera orbits around the jeep based on the current angle and radius.
+    """
+    global angle, radius, jeepObj
+
+    glMatrixMode(GL_PROJECTION)
+    glLoadIdentity()
+    gluPerspective(90, 1, 0.1, 100)
+
+    # Calculate camera position in polar coordinates around the jeep
+    camX = jeepObj.posX + radius * math.sin(angle)
+    camY = jeepObj.posY + 2.0  # Slightly above the jeep
+    camZ = jeepObj.posZ + radius * math.cos(angle)
+
+    # Look at the jeep's current position
+    gluLookAt(
+        camX, camY, camZ,               # Eye position
+        jeepObj.posX, jeepObj.posY, jeepObj.posZ,  # Look-at target
+        0, 1, 0                         # Up vector
+    )
+
+    glMatrixMode(GL_MODELVIEW)
+    glutPostRedisplay()
+
+# ──────────────── Input Handlers ────────────────
+
+def mouseHandle(button, state, x, y):
+    """
+    Handles mouse input:
+    - Middle button toggles drag mode
+    - Scroll wheel adjusts camera radius (zoom)
+    """
+    global midDown, radius, eyeX, eyeZ
+
+    if button == GLUT_MIDDLE_BUTTON and state == GLUT_DOWN:
+        midDown = True
+        print('Middle button pressed')
+    elif button == GLUT_MIDDLE_BUTTON and state == GLUT_UP:
+        midDown = False
+
+    elif button == 3:  # Scroll up
+        radius = max(2.0, radius - 0.5)
+        eyeX = radius * math.sin(angle)
+        eyeZ = radius * math.cos(angle)
+        setView()
+
+    elif button == 4:  # Scroll down
+        radius = min(50.0, radius + 0.5)
+        eyeX = radius * math.sin(angle)
+        eyeZ = radius * math.cos(angle)
+        setView()
+
+def motionHandle(x, y):
+    """
+    Handles mouse motion when dragging:
+    - Updates camera angle based on horizontal movement
+    - Optionally could support vertical tilt (phi)
+    """
+    global nowX, nowY, angle, eyeX, eyeY, eyeZ, phi
+
+    if midDown:
+        pastX, pastY = nowX, nowY
+        nowX, nowY = x, y
+
+        if nowX - pastX > 0:
+            angle -= 0.01
+        elif nowX - pastX < 0:
+            angle += 0.01
+
+        if not centered:
+            eyeX = radius * math.sin(angle)
+            eyeZ = radius * math.cos(angle)
+
+    if centered:
+        setObjView()
+    else:
+        setView()
+
+def specialKeys(keypress, mX, mY):
+    """
+    Placeholder for arrow key or function key input.
+    Intended for future jeep movement or camera control.
+    """
+    pass
+
+def myKeyboard(key, mX, mY):
+    """
+    Handles keyboard input:
+    - Movement keys (WASD)
+    - Toggles for help, lighting, resolution menus
+    - Camera centering toggle
+    """
+    global eyeX, eyeY, eyeZ, angle, radius
+    global helpWindow, lightingWindow, resolutionWindow
+    global centered, helpWin, lightingWin, resolutionWin
+    global overReason, topView, behindView
+
+    if key in keyState:
+        keyState[key] = True
+
+    elif key == b"h":
+        print("Help key pressed:", helpWindow)
+        winNum = glutGetWindow()
+        if not helpWindow:
+            helpWindow = True
+            glutInitDisplayMode(GLUT_DOUBLE | GLUT_RGBA | GLUT_DEPTH)
+            glutInitWindowSize(500, 300)
+            glutInitWindowPosition(600, 0)
+            helpWin = glutCreateWindow(b'Help Guide')
+            glutDisplayFunc(showHelp)
+            glutKeyboardFunc(myKeyboard)
+            glutMainLoop()
+        elif helpWindow and winNum != mainWin:
+            helpWindow = False
+            glutHideWindow()
+            glutMainLoop()
+
+    elif key == b"c":
+        centered = not centered
+
+    elif key == b"m":
+        winNum = glutGetWindow()
+        if not lightingWindow:
+            lightingWindow = True
+            glutInitDisplayMode(GLUT_DOUBLE | GLUT_RGBA | GLUT_DEPTH)
+            glutInitWindowSize(300, 300)
+            glutInitWindowPosition(650, 100)
+            lightingWin = glutCreateWindow(b'Lighting Menu')
+            glutDisplayFunc(showLightingMenu)
+            glutMouseFunc(lightingMouseClick)
+            glutKeyboardFunc(myKeyboard)
+            glutMainLoop()
+        elif lightingWindow and winNum != mainWin:
+            lightingWindow = False
+            glutHideWindow()
+
+    elif key == b"r":
+        winNum = glutGetWindow()
+        if not resolutionWindow:
+            resolutionWindow = True
+            glutInitDisplayMode(GLUT_DOUBLE | GLUT_RGBA | GLUT_DEPTH)
+            glutInitWindowSize(400, 400)
+            glutInitWindowPosition(700, 150)
+            resolutionWin = glutCreateWindow(b'Resolution Menu')
+            glutDisplayFunc(showResolutionMenu)
+            glutMouseFunc(resolutionMouseClick)
+            glutKeyboardFunc(myKeyboard)
+        elif resolutionWindow and winNum != mainWin:
+            resolutionWindow = False
+            glutHideWindow()
+
+def keyboardUp(key, mX, mY):
+    """
+    Handles key release events for movement keys.
+    Resets the key state so the jeep stops moving when keys are lifted.
+    """
+    if key in keyState:
+        keyState[key] = False
+
+# ──────────────── Utility Functions ────────────────
+
+def drawTextBitmap(string, x, y):
+    """
+    Renders 2D bitmap text at screen coordinates (x, y).
+    """
+    glRasterPos2f(x, y)
+    for char in string:
+        glutBitmapCharacter(GLUT_BITMAP_HELVETICA_18, ord(char))
+
+def text3d(string, x, y, z):
+    """
+    Renders 3D bitmap text at world coordinates (x, y, z).
+    """
+    glRasterPos3f(x, y, z)
+    for char in string:
+        glutBitmapCharacter(GLUT_BITMAP_HELVETICA_18, ord(char))
+
+def dist(pt1, pt2):
+    """
+    Computes Euclidean distance between two 2D points.
+    """
+    return math.sqrt((pt1[0] - pt2[0])**2 + (pt1[1] - pt2[1])**2)
+
+# ──────────────── Reshape Handlers ────────────────
+
+def noReshape(newX, newY):
+    """
+    Prevents user resizing by restoring window dimensions.
+    Used during gameplay to lock resolution.
+    """
+    if not suppressReshape:
+        glutReshapeWindow(windowWidth, windowHeight)
+
+def reshape(newWidth, newHeight):
+    """
+    Updates viewport and projection matrix on window resize.
+    Used during resolution changes or menu transitions.
+    """
+    global windowWidth, windowHeight
+    windowWidth = newWidth
+    windowHeight = newHeight
+
+    glViewport(0, 0, newWidth, newHeight)
+
+    glMatrixMode(GL_PROJECTION)
+    glLoadIdentity()
+    aspect = float(newWidth) / float(newHeight) if newHeight != 0 else 1.0
+    gluPerspective(60.0, aspect, 1.0, 100.0)
+
+    glMatrixMode(GL_MODELVIEW)
+    glLoadIdentity()
+
+# ──────────────── Game Logic: Obstacles & Win Conditions ────────────────
+
+def addCone(x, z):
+    """
+    Adds a cone obstacle at (x, z) and stores its position for collision checks.
+    """
+    allcones.append(cone.cone(x, z))
+    obstacleCoord.append((x, z))
+
+def collisionCheck():
+    """
+    Checks for collisions between jeep and:
+    - Obstacles (cones)
+    - Scene boundaries
+    - Diamond bonus
+    - End of track (win condition)
+    """
+    global overReason, score, usedDiamond, countTime
+
+    # Collision with cones
+    for obstacle in obstacleCoord:
+        if dist((jeepObj.posX, jeepObj.posZ), obstacle) <= ckSense:
+            overReason = "You hit an obstacle!"
+            gameOver()
+
+    # Off-road detection
+    if jeepObj.posX >= land or jeepObj.posX <= -land:
+        overReason = "You ran off the road!"
+        gameOver()
+
+    # Diamond bonus
+    if dist((jeepObj.posX, jeepObj.posZ), (diamondObj.posX, diamondObj.posZ)) <= ckSense and not usedDiamond:
+        print("Diamond bonus!")
+        countTime /= 2
+        usedDiamond = True
+
+    # Finish line
+    if jeepObj.posZ >= land * gameEnlarge:
+        gameSuccess()
+
+# ──────────────── Multiplayer / Score Recording (Optional) ────────────────
+
+def recordGame():
+    """
+    Records timestamp and final score to CSV.
+    Currently unused — consider removing or modularizing.
+    """
+    with open('results.csv', 'wt') as csvfile:
+        writer = csv.writer(csvfile, delimiter=',', quotechar='|', quoting=csv.QUOTE_MINIMAL)
+        timestamp = time.time()
+        formatted = datetime.datetime.fromtimestamp(timestamp).strftime('%Y-%m-%d %H:%M:%S')
+        print(formatted)
+        writer.writerow([formatted, finalScore])
+
+# ──────────────── Game State Transitions ────────────────
+
+def gameOver():
+    """
+    Called when player fails. Displays 'Game Over' screen.
+    """
+    global finalScore
+    print("Game completed!")
+    finalScore = score - 6
+    glutHideWindow()
+    glutInitDisplayMode(GLUT_DOUBLE | GLUT_RGBA | GLUT_DEPTH)
+    glutInitWindowSize(200, 200)
+    glutInitWindowPosition(600, 100)
+    overWin = glutCreateWindow("Game Over!")
+    glutDisplayFunc(overScreen)
+    glutMainLoop()
+
+def gameSuccess():
+    """
+    Called when player reaches end of track. Displays 'Success' screen.
+    """
+    global finalScore
+    print("Game success!")
+    finalScore = score - 6
+    glutHideWindow()
+    glutInitDisplayMode(GLUT_DOUBLE | GLUT_RGBA | GLUT_DEPTH)
+    glutInitWindowSize(200, 200)
+    glutInitWindowPosition(600, 100)
+    overWin = glutCreateWindow("Complete!")
+    glutDisplayFunc(winScreen)
+    glutMainLoop()
+
+# ──────────────── End Screens ────────────────
+
+def winScreen():
+    """
+    Displays final score after successful completion.
+    """
+    glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT)
+    glColor3f(0.0, 1.0, 0.0)
+    drawTextBitmap("Completed Trial!", -0.6, 0.85)
+    drawTextBitmap("Your score is:", -1.0, 0.0)
+    glColor3f(1.0, 1.0, 1.0)
+    drawTextBitmap(str(finalScore), -1.0, -0.15)
+    glutSwapBuffers()
+
+def overScreen():
+    """
+    Displays failure reason and score when game ends prematurely.
+    """
+    glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT)
+    glColor3f(1.0, 0.0, 1.0)
+    drawTextBitmap("Incomplete Trial", -0.6, 0.85)
+    glColor3f(0.0, 1.0, 0.0)
+    drawTextBitmap("Because you...", -1.0, 0.5)
+    glColor3f(1.0, 1.0, 1.0)
+    drawTextBitmap(overReason, -1.0, 0.35)
+    glColor3f(0.0, 1.0, 0.0)
+    drawTextBitmap("Your score stopped at:", -1.0, 0.0)
+    glColor3f(1.0, 1.0, 1.0)
+    drawTextBitmap(str(finalScore), -1.0, -0.15)
+    glutSwapBuffers()
+
+# ──────────────── Menu Windows ────────────────
+
+def showHelp():
+    """
+    Displays help overlay with control instructions.
+    """
+    glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT)
+    glMatrixMode(GL_PROJECTION)
+    glLoadIdentity()
+    glOrtho(-1.0, 1.0, -1.0, 1.0, -1.0, 1.0)
+    glMatrixMode(GL_MODELVIEW)
+    glLoadIdentity()
+
+    glColor3f(1.0, 0.0, 0.0)
+    drawTextBitmap("Help Guide", -0.2, 0.85)
+
+    glColor3f(0.0, 0.0, 1.0)
+    drawTextBitmap("describe your control strategy.", -0.6, 0.7)  # TODO: Replace with actual instructions
+
+    glutSwapBuffers()
+
+def showLightingMenu():
+    """
+    Displays lighting mode selection menu.
+    """
+    glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT)
+    glMatrixMode(GL_PROJECTION)
+    glLoadIdentity()
+    glOrtho(-1.0, 1.0, -1.0, 1.0, -1.0, 1.0)
+    glMatrixMode(GL_MODELVIEW)
+    glLoadIdentity()
+
+    glColor3f(1.0, 1.0, 0.0)
+    drawTextBitmap("Lighting Mode Menu", -0.6, 0.85)
+
+    glColor3f(0.0, 1.0, 1.0)
+    drawTextBitmap("Click to select:", -0.6, 0.6)
+
+    glColor3f(1.0, 0.0, 0.0)
+    drawTextBitmap("1 - Ambient Only", -0.6, 0.3)
+    drawTextBitmap("2 - Point Light", -0.6, 0.1)
+    drawTextBitmap("3 - Directional Light", -0.6, -0.1)
+    drawTextBitmap("4 - Spotlight", -0.6, -0.3)
+
+    glutSwapBuffers()
+
+def lightingMouseClick(button, state, x, y):
+    """
+    Handles mouse clicks in lighting menu.
+    """
+    global lightingMode, lightingWindow
+    if state == GLUT_DOWN:
+        if y < 60:
+            lightingMode = 0
+        elif y < 120:
+            lightingMode = 1
+        elif y < 180:
+            lightingMode = 2
+        else:
+            lightingMode = 3
+        print(f"Lighting mode set to {lightingMode}")
+        lightingWindow = False
+        glutHideWindow()
+
+def showResolutionMenu():
+    """
+    Displays resolution and display mode selection menu.
+    """
+    glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT)
+    glMatrixMode(GL_PROJECTION)
+    glLoadIdentity()
+    glOrtho(-1.0, 1.0, -1.0, 1.0, -1.0, 1.0)
+    glMatrixMode(GL_MODELVIEW)
+    glLoadIdentity()
+
+    glColor3f(1.0, 1.0, 0.0)
+    drawTextBitmap("Resolution Settings", -0.6, 0.85)
+
+    glColor3f(0.0, 1.0, 1.0)
+    drawTextBitmap("Aspect Ratio Presets:", -0.6, 0.6)
+    drawTextBitmap("1 - 16:9", -0.6, 0.4)
+    drawTextBitmap("2 - 4:3", -0.6, 0.2)
+    drawTextBitmap("3 - 1:1", -0.6, 0.0)
+
+    glColor3f(1.0, 0.5, 0.0)
+    drawTextBitmap("Display Mode:", -0.6, -0.3)
+    drawTextBitmap("4 - Windowed", -0.6, -0.5)
+    drawTextBitmap("5 - Windowed Fullscreen", -0.6, -0.7)
+    drawTextBitmap("6 - Fullscreen", -0.6, -0.9)
+
+    glutSwapBuffers()
+
+def resolutionMouseClick(button, state, x, y):
+    global currentResolution, currentDisplayMode, resolutionWindow
+
+    if state == GLUT_DOWN:
+        if y < 60:
+            currentResolution = "16:9"
+        elif y < 120:
+            currentResolution = "4:3"
+        elif y < 180:
+            currentResolution = "1:1"
+        elif y < 240:
+            currentDisplayMode = "Windowed"
+        elif y < 300:
+            currentDisplayMode = "Windowed Fullscreen"
+        else:
+            currentDisplayMode = "Fullscreen"
+
+        print(f"Resolution set to {currentResolution}, Mode: {currentDisplayMode}")
+
+        # Apply the new resolution and display mode
+        applyResolutionSettings()
+
+        # Close the resolution menu window
+        resolutionWindow = False
+        glutHideWindow()
+
+# ──────────────── Texture Setup ────────────────
+
+def loadTexture(imageName):
+    """
+    Loads an image file and creates an OpenGL texture.
+    Supports fallback to RGB if RGBX fails.
+    """
+    texturedImage = Image.open(imageName)
+    try:
+        imgX, imgY = texturedImage.size
+        img = texturedImage.tobytes("raw", "RGBX", 0, -1)
+    except Exception:
+        print("Error loading RGBX format. Switching to RGB.")
+        imgX, imgY = texturedImage.size
+        img = texturedImage.tobytes("raw", "RGB", 0, -1)
+
+    textureID = glGenTextures(1)
+    glBindTexture(GL_TEXTURE_2D, textureID)
+
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_MIRRORED_REPEAT)
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_MIRRORED_REPEAT)
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST)
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST)
+
+    glPixelStorei(GL_UNPACK_ALIGNMENT, 1)
+    glTexImage2D(GL_TEXTURE_2D, 0, 3, imgX, imgY, 0, GL_RGBA, GL_UNSIGNED_BYTE, img)
+
+    return textureID
+
+def loadSceneTextures():
+    """
+    Loads all scene textures (currently only the road texture).
+    """
+    global roadTextureID
+    roadTextureID = loadTexture("./img/road2.png")
+
+# ──────────────── Resolution Handling ────────────────
+
+def applyResolutionSettings():
+    """
+    Applies the selected resolution and display mode to the main window.
+    Temporarily disables reshape lock to allow resizing.
+    """
+    global mainWin, currentResolution, currentDisplayMode
+    global suppressReshape, windowWidth, windowHeight
+
+    width, height = resolutionPresets[currentResolution]
+    windowWidth = width
+    windowHeight = height
+
+    glutSetWindow(mainWin)
+    suppressReshape = True
+
+    if currentDisplayMode == "Windowed":
+        glutReshapeWindow(width, height)
+        glutPositionWindow(100, 100)
+    elif currentDisplayMode == "Windowed Fullscreen":
+        glutFullScreen()
+        glutReshapeWindow(width, height)
+    elif currentDisplayMode == "Fullscreen":
+        glutFullScreen()
+
+    suppressReshape = False
+    glutPostRedisplay()
+
+# ──────────────── Lighting & Scene Initialization ────────────────
+
+def initializeLight():
+    """
+    Enables basic lighting and depth testing.
+    """
+    glEnable(GL_LIGHTING)
+    glEnable(GL_LIGHT0)
+    glEnable(GL_DEPTH_TEST)
+    glEnable(GL_NORMALIZE)
+    glClearColor(0.1, 0.1, 0.1, 0.0)
+
+def initializeScene():
+    """
+    Sets up OpenGL state and rebinds GLUT callbacks.
+    Also reinitializes the viewport and projection matrix.
+    """
+    global jeepObj
+
+    # Rebind all input and display callbacks
+    glutDisplayFunc(display)
+    glutIdleFunc(idle)
+    glutKeyboardFunc(myKeyboard)
+    glutKeyboardUpFunc(keyboardUp)
+    glutSpecialFunc(specialKeys)
+    glutMouseFunc(mouseHandle)
+    glutMotionFunc(motionHandle)
+
+    # OpenGL state
+    glEnable(GL_DEPTH_TEST)
+    glEnable(GL_LIGHTING)
+    glEnable(GL_LIGHT0)
+    glShadeModel(GL_SMOOTH)
+
+    # Rebuild display lists (e.g., for jeep geometry)
+    jeepObj.makeDisplayLists()
+
+    # Reset viewport and perspective
+    width = glutGet(GLUT_WINDOW_WIDTH)
+    height = glutGet(GLUT_WINDOW_HEIGHT)
+    glViewport(0, 0, width, height)
+
+    glMatrixMode(GL_PROJECTION)
+    glLoadIdentity()
+    gluPerspective(60.0, float(width) / float(height), 1.0, 100.0)
+
+    glMatrixMode(GL_MODELVIEW)
+    glLoadIdentity()
+
+# ──────────────── Main Loop ────────────────
+
+def main():
+    """
+    Initializes GLUT, sets up the main window, loads assets, and starts the game loop.
+    """
+    glutInit()
+
+    global prevTime, mainWin
+    prevTime = glutGet(GLUT_ELAPSED_TIME)
+
+    # Create main game window
+    glutInitDisplayMode(GLUT_DOUBLE | GLUT_RGBA | GLUT_DEPTH)
+    glutInitWindowSize(windowWidth, windowHeight)
+    glutInitWindowPosition(0, 0)
+    mainWin = glutCreateWindow(b'Jeep Game')
+
+    # Bind core callbacks
+    glutDisplayFunc(display)
+    glutIdleFunc(idle)  # Handles animation and movement
+
+    # Initial camera setup
+    setView()
+    glLoadIdentity()
+    glEnable(GL_DEPTH_TEST)
+
+    # Input callbacks
+    glutMouseFunc(mouseHandle)
+    glutMotionFunc(motionHandle)
+    glutSpecialFunc(specialKeys)
+    glutKeyboardFunc(myKeyboard)
+    glutKeyboardUpFunc(keyboardUp)
+
+    # Reshape behavior — use reshape() for dynamic projection
+    # glutReshapeFunc(noReshape)  # Lock resolution
+    glutReshapeFunc(reshape)     # Allow projection update
+
+    # TODO: Add main menu (Start, Leaderboard, Settings)
+
+    # Load textures
+    loadSceneTextures()
+
+    # Compile display lists for jeep models
+    jeep1Obj.makeDisplayLists()
+    jeep2Obj.makeDisplayLists()
+    jeep3Obj.makeDisplayLists()
+    # personObj.makeDisplayLists()  # Optional
+
+    # TODO: Add automatic objects (e.g., moving NPCs)
+
+    # Generate cones as obstacles
+    for _ in range(coneAmount):
+        x = random.randint(-land, land)
+        z = random.randint(10, land * gameEnlarge)
+        addCone(x, z)
+
+    # TODO: Add star collectibles
+
+    # Compile display lists for cones
+    for cone in allcones:
+        cone.makeDisplayLists()
+
+    # diamondObj.makeDisplayLists()  # Optional
+
+    # Add static scene objects (e.g., ground, axis)
+    staticObjects()
+
+    # Enable lighting if configured
+    if applyLighting:
+        initializeLight()
+
+    # Start main event loop
+    glutMainLoop()
+
+# ──────────────── Entry Point ────────────────
+main()
